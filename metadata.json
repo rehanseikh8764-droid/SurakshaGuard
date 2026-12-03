@@ -1,0 +1,6 @@
+{
+  "name": "Suraksha Guard",
+  "description": "Background Anti-Theft Motion & Vibration Guard with PIN protection",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
