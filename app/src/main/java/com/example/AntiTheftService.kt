@@ -201,7 +201,7 @@ class AntiTheftService : Service(), SensorEventListener {
 
             val totalMovement = sqrt((deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ).toDouble()).toFloat()
             if (totalMovement > threshold) {
-                triggerAlarm()
+                triggerFaceCheckOrAlarm()
             }
         } else if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
             val rotX = kotlin.math.abs(event.values[0])
@@ -213,12 +213,26 @@ class AntiTheftService : Service(), SensorEventListener {
                 else -> 0.8f
             }
             if (rotX > gyroThreshold || rotY > gyroThreshold || rotZ > gyroThreshold) {
-                triggerAlarm()
+                triggerFaceCheckOrAlarm()
             }
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun triggerFaceCheckOrAlarm() {
+        if (GuardState.isTriggered.value) return
+        try {
+            val intent = Intent(this, FaceCheckActivity::class.java).apply {
+                putExtra("mode", "CHECK")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            triggerAlarm()
+        }
+    }
 
     private fun triggerAlarm() {
         if (GuardState.isTriggered.value) return

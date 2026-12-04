@@ -53,6 +53,9 @@ import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.delay
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class SirenItem(val name: String, val path: String)
 
@@ -136,6 +139,7 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
     var countdownSeconds by remember { mutableStateOf(0) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showIntruderGallery by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var actionToPerformAfterPin by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -434,7 +438,49 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                     }
                 }
 
+                // Smart Face & Intruder Protection Card
+                CyberCard(title = "Smart Face Verification & Intruder Protection (फेस गार्ड)") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                val intent = Intent(context, FaceCheckActivity::class.java).apply {
+                                    putExtra("mode", "REGISTER")
+                                }
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A86FF).copy(alpha = 0.2f))
+                        ) {
+                            Icon(Icons.Default.Face, contentDescription = null, tint = Color(0xFF3A86FF))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("मेरा चेहरा रजिस्टर करें (Register Owner Face)", color = Color(0xFF3A86FF), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                showIntruderGallery = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF0054).copy(alpha = 0.2f))
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color(0xFFFF0054))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("चोर की फोटो गैलरी (Intruder Photos)", color = Color(0xFFFF0054), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(20.dp))
+            }
+
+            if (showIntruderGallery) {
+                IntruderGalleryDialog(onDismiss = { showIntruderGallery = false })
             }
 
             // 100% Solid Opaque Dark-Red Alarm Triggered Full-Screen Overlay
@@ -949,3 +995,114 @@ fun saveCustomSirens(prefs: android.content.SharedPreferences, list: List<SirenI
     val raw = list.joinToString("|||") { "${it.name}:::${it.path}" }
     prefs.edit().putString("custom_sirens_list", raw).apply()
 }
+
+data class IntruderItem(val file: File, val timestamp: String)
+
+@Composable
+fun IntruderGalleryDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var intruderPhotos by remember { mutableStateOf(loadIntruderPhotos(context)) }
+    var previewFile by remember { mutableStateOf<File?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1C2541),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("Intruder Gallery (चोर गैलरी)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (intruderPhotos.isNotEmpty()) {
+                    TextButton(onClick = {
+                        intruderPhotos.forEach { it.file.delete() }
+                        intruderPhotos = emptyList()
+                    }) {
+                        Text("Delete All", color = Color.Red, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(350.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (intruderPhotos.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) {
+                        Text("No intruder photos captured yet.\nसुरक्षित है!", color = Color(0xFF94A3B8), textAlign = TextAlign.Center)
+                    }
+                } else {
+                    intruderPhotos.forEach { item ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { previewFile = item.file },
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF0B132B))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    androidx.compose.foundation.Image(
+                                        painter = coil.compose.rememberAsyncImagePainter(item.file),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(50.dp).clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Column {
+                                        Text("Intruder Selfie", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(item.timestamp, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    item.file.delete()
+                                    intruderPhotos = loadIntruderPhotos(context)
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.Red)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+
+    previewFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { previewFile = null },
+            containerColor = Color.Black,
+            title = { Text("Intruder Preview", color = Color.White) },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth().height(400.dp), contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.Image(
+                        painter = coil.compose.rememberAsyncImagePainter(file),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { previewFile = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+fun loadIntruderPhotos(context: Context): List<IntruderItem> {
+    val dir = File(context.filesDir, "intruders")
+    if (!dir.exists()) return emptyList()
+    val files = dir.listFiles { file -> file.extension.lowercase() == "jpg" } ?: return emptyList()
+    val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.getDefault())
+    return files.sortedByDescending { it.lastModified() }.map { file ->
+        IntruderItem(file, sdf.format(Date(file.lastModified())))
+    }
+}
+
