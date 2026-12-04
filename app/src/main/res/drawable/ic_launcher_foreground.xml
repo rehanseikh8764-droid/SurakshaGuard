@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/suraksha_guard_icon_1796311182007"
+        android:drawable="@drawable/suraksha_guard_logo"
         android:gravity="center" />
 </layer-list>

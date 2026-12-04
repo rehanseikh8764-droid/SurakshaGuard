@@ -9,6 +9,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -82,32 +84,37 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun showBiometricPrompt(onSuccess: () -> Unit, onError: (String) -> Unit) {
-        val executor = ContextCompat.getMainExecutor(this)
-        val biometricPrompt = BiometricPrompt(this, executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    super.onAuthenticationSucceeded(result)
-                    onSuccess()
-                }
+        try {
+            val executor = ContextCompat.getMainExecutor(this)
+            val biometricPrompt = BiometricPrompt(this, executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        onSuccess()
+                    }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    super.onAuthenticationError(errorCode, errString)
-                    onError(errString.toString())
-                }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        onError(errString.toString())
+                    }
 
-                override fun onAuthenticationFailed() {
-                    super.onAuthenticationFailed()
-                    onError("Fingerprint not recognized. Try again.")
-                }
-            })
+                    override fun onAuthenticationFailed() {
+                        super.onAuthenticationFailed()
+                        onError("Fingerprint not recognized. Try again.")
+                    }
+                })
 
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Suraksha Guard Biometric Unlock")
-            .setSubtitle("Touch fingerprint sensor to stop alarm & disarm")
-            .setNegativeButtonText("Use PIN")
-            .build()
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Suraksha Guard Biometric Unlock")
+                .setSubtitle("Touch fingerprint sensor to stop alarm & disarm")
+                .setNegativeButtonText("Use PIN")
+                .build()
 
-        biometricPrompt.authenticate(promptInfo)
+            biometricPrompt.authenticate(promptInfo)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            onError(e.localizedMessage ?: "Biometric error")
+        }
     }
 }
 
@@ -158,19 +165,35 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
         prefs.edit().putBoolean("biometric_enabled", biometricEnabled).apply()
     }
 
-    // File picker for custom siren
+    // Safe File picker for custom siren using OpenDocument
     val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let {
-            val savedPath = copyAudioUriToPrivateStorage(context, it)
-            if (savedPath != null) {
-                val fileName = File(savedPath).name
-                val updated = customSirens + SirenItem(fileName, savedPath)
-                customSirens = updated
-                saveCustomSirens(prefs, updated)
-                selectedSiren = savedPath
+        try {
+            if (uri != null) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: Exception) {
+                    // Ignore if not supported/persistable
+                }
+
+                val savedPath = copyAudioUriToPrivateStorageSafe(context, uri)
+                if (savedPath != null) {
+                    val fileName = File(savedPath).name
+                    val updated = customSirens + SirenItem(fileName, savedPath)
+                    customSirens = updated
+                    saveCustomSirens(prefs, updated)
+                    selectedSiren = savedPath
+                    Toast.makeText(context, "Siren added successfully!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Failed to load audio file.", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(context, "No audio file selected.", Toast.LENGTH_SHORT).show()
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Toast.makeText(context, "Error selecting audio: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -256,7 +279,6 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                         if (countdownSeconds > 0) {
                             countdownSeconds = 0
                         } else if (isArmed) {
-                            // Require PIN / Biometric to disarm
                             actionToPerformAfterPin = {
                                 val intent = Intent(context, AntiTheftService::class.java).apply {
                                     action = AntiTheftService.ACTION_STOP
@@ -265,12 +287,26 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                             }
                             pinInput = ""
                             pinError = false
-                            if (biometricEnabled) {
-                                onAuthenticateBiometric({
-                                    actionToPerformAfterPin?.invoke()
-                                }, { _ ->
+
+                            // Safe Biometric check & prompt
+                            val biometricManager = BiometricManager.from(context)
+                            val canAuth = try {
+                                biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                            } catch (e: Exception) {
+                                BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+                            }
+
+                            if (biometricEnabled && canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
+                                try {
+                                    onAuthenticateBiometric({
+                                        actionToPerformAfterPin?.invoke()
+                                    }, { _ ->
+                                        showPinDialog = true
+                                    })
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
                                     showPinDialog = true
-                                })
+                                }
                             } else {
                                 showPinDialog = true
                             }
@@ -337,7 +373,6 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                             onPreview = {
                                 previewPlayer?.stop()
                                 previewPlayer?.release()
-                                // preview built-in tone via AntiTheftService or MediaPlayer synthetic
                             },
                             showDelete = false
                         )
@@ -359,6 +394,7 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                                         }
                                     } catch (e: Exception) {
                                         e.printStackTrace()
+                                        Toast.makeText(context, "Cannot play audio preview", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 showDelete = true,
@@ -377,7 +413,14 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Button(
-                            onClick = { audioPickerLauncher.launch("audio/*") },
+                            onClick = {
+                                try {
+                                    audioPickerLauncher.launch(arrayOf("audio/*"))
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
+                                    Toast.makeText(context, "Cannot open file picker: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp),
@@ -449,18 +492,34 @@ fun SurakshaGuardApp(onAuthenticateBiometric: (onSuccess: () -> Unit, onError: (
                             textAlign = TextAlign.Center
                         )
 
-                        // Fingerprint Quick Unlock Button
+                        // Fingerprint Quick Unlock Button with safe check
                         if (biometricEnabled) {
                             Button(
                                 onClick = {
-                                    onAuthenticateBiometric({
-                                        val intent = Intent(context, AntiTheftService::class.java).apply {
-                                            action = AntiTheftService.ACTION_STOP
+                                    val biometricManager = BiometricManager.from(context)
+                                    val canAuth = try {
+                                        biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                                    } catch (e: Exception) {
+                                        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+                                    }
+
+                                    if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
+                                        try {
+                                            onAuthenticateBiometric({
+                                                val intent = Intent(context, AntiTheftService::class.java).apply {
+                                                    action = AntiTheftService.ACTION_STOP
+                                                }
+                                                context.startService(intent)
+                                            }, { _ ->
+                                                pinError = true
+                                            })
+                                        } catch (e: Exception) {
+                                            e.printStackTrace()
+                                            pinError = true
                                         }
-                                        context.startService(intent)
-                                    }, { err ->
-                                        pinError = true
-                                    })
+                                    } else {
+                                        Toast.makeText(context, "Biometric sensor unavailable or not configured", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                                 modifier = Modifier
                                     .width(260.dp)
@@ -837,12 +896,32 @@ fun SirenOptionRow(
     }
 }
 
-// Helper methods for storing and loading custom sirens in SharedPreferences
-fun copyAudioUriToPrivateStorage(context: Context, uri: Uri): String? {
+// Safe methods for storing and loading custom sirens in SharedPreferences
+fun copyAudioUriToPrivateStorageSafe(context: Context, uri: Uri): String? {
     try {
+        var displayName = "siren_${System.currentTimeMillis()}.mp3"
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex != -1) {
+                        val name = cursor.getString(nameIndex)
+                        if (!name.isNullOrBlank()) {
+                            displayName = name
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
         val sirensDir = File(context.filesDir, "sirens")
         if (!sirensDir.exists()) sirensDir.mkdirs()
-        val destFile = File(sirensDir, "custom_${System.currentTimeMillis()}.mp3")
+
+        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val destFile = File(sirensDir, "custom_${System.currentTimeMillis()}_$safeName")
+
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(destFile).use { output ->
                 input.copyTo(output)
