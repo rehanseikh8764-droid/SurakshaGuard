@@ -11,6 +11,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -18,8 +24,11 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 object GuardState {
@@ -32,17 +41,17 @@ object GuardState {
     private val _sensitivity = MutableStateFlow("MEDIUM") // LOW, MEDIUM, HIGH
     val sensitivity: StateFlow<String> = _sensitivity
 
-    fun setArmed(armed: Boolean) {
-        _isArmed.value = armed
-    }
+    private val _alertMode = MutableStateFlow("SIREN_VIBRATION") // SIREN_VIBRATION, SIREN_ONLY, VIBRATION_ONLY
+    val alertMode: StateFlow<String> = _alertMode
 
-    fun setTriggered(triggered: Boolean) {
-        _isTriggered.value = triggered
-    }
+    private val _selectedSirenPath = MutableStateFlow("BUILT_IN")
+    val selectedSirenPath: StateFlow<String> = _selectedSirenPath
 
-    fun setSensitivity(sens: String) {
-        _sensitivity.value = sens
-    }
+    fun setArmed(armed: Boolean) { _isArmed.value = armed }
+    fun setTriggered(triggered: Boolean) { _isTriggered.value = triggered }
+    fun setSensitivity(sens: String) { _sensitivity.value = sens }
+    fun setAlertMode(mode: String) { _alertMode.value = mode }
+    fun setSelectedSirenPath(path: String) { _selectedSirenPath.value = path }
 }
 
 class AntiTheftService : Service(), SensorEventListener {
@@ -53,14 +62,20 @@ class AntiTheftService : Service(), SensorEventListener {
 
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var audioManager: AudioManager? = null
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioTrack: AudioTrack? = null
+    private var serviceJob = SupervisorJob()
+    private var serviceScope = CoroutineScope(Dispatchers.Default + serviceJob)
 
     private var lastAccelX = 0f
     private var lastAccelY = 0f
     private var lastAccelZ = 0f
     private var isInitialized = false
 
-    private val NOTIFICATION_ID = 1001
-    private val CHANNEL_ID = "suraksha_guard_channel"
+    private val NOTIFICATION_ID = 1002
+    private val CHANNEL_ID = "suraksha_guard_secure_channel"
 
     companion object {
         const val ACTION_START = "ACTION_START"
@@ -73,6 +88,7 @@ class AntiTheftService : Service(), SensorEventListener {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -83,7 +99,7 @@ class AntiTheftService : Service(), SensorEventListener {
         }
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SurakshaGuard::AntiTheftWakeLock")
+        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SurakshaGuard::SecureWakeLock")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -96,7 +112,7 @@ class AntiTheftService : Service(), SensorEventListener {
                 GuardState.setTriggered(false)
             }
             ACTION_STOP -> {
-                stopVibration()
+                stopAlarmAndVibration()
                 unregisterSensors()
                 if (wakeLock?.isHeld == true) {
                     wakeLock?.release()
@@ -114,9 +130,9 @@ class AntiTheftService : Service(), SensorEventListener {
     }
 
     private fun startForegroundServiceWithNotification() {
-        val channelName = "Suraksha Guard Active Protection"
+        val channelName = "Suraksha Guard Active Cyber Protection"
         val channel = NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Keeps Suraksha Guard active in the background"
+            description = "Keeps Suraksha Guard active and secure in background"
         }
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.createNotificationChannel(channel)
@@ -129,7 +145,7 @@ class AntiTheftService : Service(), SensorEventListener {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Suraksha Guard (सुरक्षा गार्ड)")
-            .setContentText("Anti-theft protection is active & watching...")
+            .setContentText("Anti-theft cyber guard is armed & watching...")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
@@ -157,9 +173,9 @@ class AntiTheftService : Service(), SensorEventListener {
 
         val sens = GuardState.sensitivity.value
         val threshold = when (sens) {
-            "LOW" -> 3.5f
-            "HIGH" -> 0.6f
-            else -> 1.8f // MEDIUM
+            "LOW" -> 3.2f
+            "HIGH" -> 0.5f
+            else -> 1.5f // MEDIUM
         }
 
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
@@ -192,9 +208,9 @@ class AntiTheftService : Service(), SensorEventListener {
             val rotY = kotlin.math.abs(event.values[1])
             val rotZ = kotlin.math.abs(event.values[2])
             val gyroThreshold = when (sens) {
-                "LOW" -> 2.5f
-                "HIGH" -> 0.35f
-                else -> 1.0f
+                "LOW" -> 2.2f
+                "HIGH" -> 0.3f
+                else -> 0.8f
             }
             if (rotX > gyroThreshold || rotY > gyroThreshold || rotZ > gyroThreshold) {
                 triggerAlarm()
@@ -208,25 +224,153 @@ class AntiTheftService : Service(), SensorEventListener {
         if (GuardState.isTriggered.value) return
         GuardState.setTriggered(true)
 
+        val mode = GuardState.alertMode.value
+        val sirenPath = GuardState.selectedSirenPath.value
+
+        // 1. Play Siren if enabled
+        if (mode == "SIREN_VIBRATION" || mode == "SIREN_ONLY") {
+            playSirenSound(sirenPath)
+        }
+
+        // 2. Play Vibration if enabled
+        if (mode == "SIREN_VIBRATION" || mode == "VIBRATION_ONLY") {
+            startContinuousVibration()
+        }
+
+        // 3. Maximum Volume Lock Loop (forces max STREAM_ALARM volume every 200ms)
+        serviceScope.launch {
+            while (GuardState.isTriggered.value) {
+                try {
+                    audioManager?.let { am ->
+                        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                        am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    private fun playSirenSound(path: String) {
+        try {
+            audioManager?.setStreamVolume(
+                AudioManager.STREAM_ALARM,
+                audioManager?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 15,
+                0
+            )
+
+            if (path == "BUILT_IN") {
+                playBuiltInPoliceSiren()
+            } else {
+                val file = File(path)
+                if (file.exists()) {
+                    mediaPlayer = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        setDataSource(file.absolutePath)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                } else {
+                    playBuiltInPoliceSiren()
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            playBuiltInPoliceSiren()
+        }
+    }
+
+    private fun playBuiltInPoliceSiren() {
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                val sampleRate = 16000
+                val bufSize = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                audioTrack = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSize * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                audioTrack?.play()
+
+                val buffer = ShortArray(sampleRate) // 1 second loop
+                var angle = 0.0
+                while (GuardState.isTriggered.value && audioTrack != null) {
+                    // Generate wailing police siren frequency sweep 500Hz to 1200Hz
+                    for (i in buffer.indices) {
+                        val progress = (i.toDouble() / sampleRate) * 2.0 * Math.PI
+                        val currentFreq = 600.0 + 600.0 * sin(progress * 2.0) // oscillating freq
+                        angle += 2.0 * Math.PI * currentFreq / sampleRate
+                        buffer[i] = (sin(angle) * Short.MAX_VALUE).toInt().toShort()
+                    }
+                    audioTrack?.write(buffer, 0, buffer.size)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    private fun startContinuousVibration() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val effect = VibrationEffect.createWaveform(
-                    longArrayOf(0, 500, 200, 500, 200, 800),
+                    longArrayOf(0, 400, 150, 400, 150, 600),
                     0
                 )
                 vibrator?.vibrate(effect)
             } else {
                 @Suppress("DEPRECATION")
-                vibrator?.vibrate(longArrayOf(0, 500, 200, 500), 0)
+                vibrator?.vibrate(longArrayOf(0, 400, 150, 400), 0)
             }
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
-    private fun stopVibration() {
+    private fun stopAlarmAndVibration() {
         try {
             vibrator?.cancel()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        try {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+            mediaPlayer = null
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+            audioTrack = null
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -236,7 +380,8 @@ class AntiTheftService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
-        stopVibration()
+        serviceJob.cancel()
+        stopAlarmAndVibration()
         unregisterSensors()
         if (wakeLock?.isHeld == true) {
             wakeLock?.release()
